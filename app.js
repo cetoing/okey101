@@ -1,6 +1,6 @@
 import { tile, eff, analyze, isPair, solve, findPairs, isIslek } from './engine.js';
-import { FIELDS, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js';
-import { FRIENDS } from './friends.js';
+import { FIELDS, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=4';
+import { FRIENDS } from './friends.js?v=4';
 
 const C = window.OKEY || { api: '/api' };
 const $ = s => document.querySelector(s);

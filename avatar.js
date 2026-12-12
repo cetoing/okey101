@@ -3,17 +3,17 @@
 const SKIN = ['#fde0c8', '#f6cfa9', '#e9b88f', '#d39c70', '#a9744f', '#7a4f33'];
 const HAIRC = ['#1c1917', '#3b2a20', '#5c3d28', '#8a5a35', '#b98b55', '#e3c789', '#efe6d2', '#a8452a', '#8d8d8d', '#e9e9e9', '#3b82f6', '#ec4899', '#8b1e2d'];
 const EYEC = ['#5b3a1e', '#2b1d14', '#4b7a3c', '#3f78b5', '#8a6a2f', '#6b7280'];
-const TOPC = ['#1f2937', '#f3f4f6', '#dc2626', '#2563eb', '#16a34a', '#f59e0b', '#7c3aed', '#db2777', '#0d9488', '#14532d'];
+const TOPC = ['#1f2937', '#f3f4f6', '#dc2626', '#2563eb', '#16a34a', '#f59e0b', '#7c3aed', '#db2777', '#0d9488', '#14532d', '#56682c'];
 const BGC = ['#fde68a', '#bfdbfe', '#bbf7d0', '#fecaca', '#ddd6fe', '#fed7aa', '#e5e7eb', '#99f6e4', '#475569', '#7f1d1d'];
 
 export const FIELDS = [
   { k: 'Ten', colors: SKIN },
-  { k: 'Saç', names: ['Kel', 'Kısa', 'Sıfır', 'Yana taralı', 'Kabarık', 'Kıvırcık', 'Afro', 'Uzun düz', 'Uzun dalgalı', 'Küt', 'Topuz', 'At kuyruğu', 'Omuz hizası', 'Dalgalı'] },
+  { k: 'Saç', names: ['Kel', 'Kısa', 'Sıfır', 'Yana taralı', 'Kabarık', 'Kıvırcık', 'Afro', 'Uzun düz', 'Uzun dalgalı', 'Küt', 'Topuz', 'At kuyruğu', 'Omuz hizası', 'Dalgalı', 'Dik'] },
   { k: 'Saç rengi', colors: HAIRC },
   { k: 'Göz', colors: EYEC },
   { k: 'İfade', names: ['Gülümseme', 'Kahkaha', 'Ciddi', 'Muzip', 'Keyifli'] },
   { k: 'Sakal', names: ['Yok', 'Kirli sakal', 'Bıyık', 'Keçi sakalı', 'Sakal', 'Uzun sakal', 'Bıyık + kirli sakal'] },
-  { k: 'Gözlük', names: ['Yok', 'Yuvarlak', 'Köşeli', 'Güneş gözlüğü'] },
+  { k: 'Gözlük', names: ['Yok', 'Yuvarlak', 'Köşeli', 'Güneş gözlüğü', 'İnce çerçeve'] },
   { k: 'Baş', names: ['Yok', 'Şapka', 'Bere', 'Başörtüsü', 'Siyah kulaklık', 'Beyaz kulaklık', 'Lila kulaklık'] },
   { k: 'Üst', names: ['Tişört', 'Atlet', 'Kapüşonlu', 'Gömlek', 'Reglan', 'Yelek'] },
   { k: 'Üst rengi', colors: TOPC },
@@ -101,6 +101,10 @@ function hair(style, c) {
       o.front = both(P('M50 22.5C40 20 28 25 26.5 39C25.5 45 27 50 29.5 52C29 46 31 41 34.5 39C40.5 36 46 33 50 28.5Z', c)) +
         both(P('M46 25C40 26 33 30 31 38', 'none', `stroke="${d}" stroke-width="1.1" stroke-linecap="round" opacity=".7"`));
       break;
+    case 14:
+      o.front = both(P('M28.3 46C27 36 29 30.5 33.5 28.5L35 34C31.5 37 30.3 41 29.8 46Z', d)) +
+        P('M30 35.5L28.5 27L32.5 29.5L33 20L37.5 25L40 14.5L44.5 21.5L48.5 11L52.5 20.5L57.5 12.5L60 22L66 16L66.5 26L71.5 24L70 35.5C65 31.5 58 30.5 51 32C43 33.5 35.5 33 30 35.5Z', c);
+      break;
   }
   const ol = x => x && `<g stroke="${dark(c, lum(c) > .55 ? .32 : .45)}" stroke-width=".7" stroke-linejoin="round">${x}</g>`;
   o.front = ol(o.front); o.locks = ol(o.locks);
@@ -180,8 +184,9 @@ export function avatarSVG(av, fig = false) {
   if (hat === 3) s += `<path fill-rule="evenodd" fill="${tcol}" d="M23.5 46C21 12 79 12 76.5 46C77.5 62 71 76 62 80L38 80C29 76 22.5 62 23.5 46ZM32 46C32 31.5 68 31.5 68 46C68 59 60 69.5 50 69.5C40 69.5 32 59 32 46Z"/>` +
     P('M32 46C32 31.5 68 31.5 68 46', 'none', `stroke="${td}" stroke-width="1" ${line} opacity=".6"`) + P('M34 70Q50 82 66 70L71 88Q50 95 29 88Z', tcol);
   if (gl) {
-    const fr = '#1f2937';
-    const lens = gl === 1 ? `<circle cx="41.5" cy="47.2" r="6.4" fill="rgba(255,255,255,.2)" stroke="${fr}" stroke-width="1.6"/>`
+    const fr = gl === 4 ? '#c9a24a' : '#1f2937';
+    const lens = gl === 4 ? `<circle cx="41.5" cy="47.2" r="6.9" fill="rgba(255,255,255,.14)" stroke="${fr}" stroke-width="1.1"/>`
+      : gl === 1 ? `<circle cx="41.5" cy="47.2" r="6.4" fill="rgba(255,255,255,.2)" stroke="${fr}" stroke-width="1.6"/>`
       : `<rect x="34.3" y="42.4" width="14.4" height="9.8" rx="2.6" fill="${gl === 3 ? '#111827' : 'rgba(255,255,255,.2)'}" stroke="${fr}" stroke-width="1.6"/>`;
     s += both(lens + `<path d="M35 46L29.5 45" stroke="${fr}" stroke-width="1.5" ${line}/>`) + `<path d="M48 46.4Q50 45 52 46.4" stroke="${fr}" stroke-width="1.5" ${line}/>`;
   }

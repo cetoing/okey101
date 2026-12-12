@@ -1,6 +1,7 @@
 import { tile, eff, analyze, isPair, solve, findPairs, isIslek } from './engine.js';
-import { FIELDS, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=4';
-import { FRIENDS } from './friends.js?v=4';
+import { FIELDS, PAL, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=5';
+import { FRIENDS } from './friends.js?v=5';
+import * as C3 from './char3d.js?v=5';
 
 const C = window.OKEY || { api: '/api' };
 const $ = s => document.querySelector(s);
@@ -8,7 +9,17 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { } return null; };
 const SLOTS = 30;
 // Karakter çizimi: botlar robot, eski sürümden kalan sayılar rastgele bir insan karakter olur
-const avOf = (p, fig, i = 0) => Array.isArray(p.av) ? avatarSVG(p.av, fig) : p.bot ? robotSVG(i, fig) : avatarSVG(randomAvatar(p.av | 0), fig);
+// Tarayıcı 3B çizemiyorsa (WebGL yoksa) aynı karakterler 2B çizilir
+const has3D = C3.setup(PAL);
+const avKey = (p, i) => Array.isArray(p.av) ? cleanAvatar(p.av).join(',') : p.bot ? 'bot:' + i : randomAvatar(p.av | 0).join(',');
+const bgOf = k => k.startsWith('bot') ? '#334155' : PAL.BGC[+k.split(',')[10]];
+const face = k => `<img src="${C3.portrait(k)}" style="background:${bgOf(k)}" alt="">`;
+const avOf = (p, fig, i = 0, yaw = 0, turn = false) => {
+  if (!has3D) return Array.isArray(p.av) ? avatarSVG(p.av, fig) : p.bot ? robotSVG(i, fig) : avatarSVG(randomAvatar(p.av | 0), fig);
+  const k = avKey(p, i);
+  return fig ? `<canvas class="c3d" data-av="${k}" data-id="s${i}" data-yaw="${yaw}"${turn ? ' data-turn="1"' : ''}></canvas>` : face(k);
+};
+const myBig = () => has3D ? `<div class="av big" style="background:${PAL.BGC[myAv[10]]}"><canvas class="c3d" data-av="${myAv.join(',')}" data-id="me" data-mode="spin"></canvas></div>` : `<div class="av big">${avatarSVG(myAv)}</div>`;
 
 let token = ls('okey_token');
 if (!token) { token = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now(); ls('okey_token', token); }
@@ -181,14 +192,15 @@ function render() {
   else app.innerHTML = gameHTML();
   app.insertAdjacentHTML('beforeend', modalHTML());
   const sh = $('.sheet'); if (sh && keep) sh.scrollTop = keep;
+  C3.sync();
 }
 
 const sameAv = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const avPicker = () => `<div class="mychar"><div class="av big">${avatarSVG(myAv)}</div>
+const avPicker = () => `<div class="mychar">${myBig()}
     <div class="col"><button class="btn" data-act="editAv">Karakteri düzenle</button><button class="btn ghost" data-act="avRand">🎲 Rastgele</button></div></div>
   ${FRIENDS.length ? `<label>Hazır karakterler</label><div class="friends">${FRIENDS.map((f, i) =>
-    `<button class="${sameAv(f.av, myAv) ? 'on' : ''}" data-act="friend" data-i="${i}"><i class="av sm">${avatarSVG(f.av)}</i>${esc(f.name)}</button>`).join('')}</div>` : ''}`;
-const avEditor = () => `<h2>Karakterin</h2><div class="mychar"><div class="av big">${avatarSVG(myAv)}</div>
+    `<button class="${sameAv(f.av, myAv) ? 'on' : ''}" data-act="friend" data-i="${i}"><i class="av sm">${has3D ? face(f.av.join(',')) : avatarSVG(f.av)}</i>${esc(f.name)}</button>`).join('')}</div>` : ''}`;
+const avEditor = () => `<h2>Karakterin</h2><div class="mychar">${myBig()}
     <div class="col"><button class="btn" data-act="avRand">🎲 Rastgele</button></div></div>
   <div class="aved">${FIELDS.map((f, i) => `<div class="avrow"><label>${f.k}</label>${f.colors
     ? `<div class="sw">${f.colors.map((c, v) => `<button class="${myAv[i] === v ? 'on' : ''}" style="background:${c}" data-act="avSet" data-f="${i}" data-v="${v}" aria-label="${f.k} ${v + 1}"></button>`).join('')}</div>`
@@ -240,10 +252,11 @@ function gameHTML() {
   const meldHTML = m => `<div class="meld${m.type === 'pair' ? ' pair' : ''}" data-meld="${m.id}">${m.ids.map(id => tileHTML(id, 's')).join('')}</div>`;
   const zone = (i, where) => `<div class="zone z-${where}">${H.melds.filter(m => m.owner === i).map(meldHTML).join('')}</div>`;
   let seats = '', zones = zone(me, 'me');
+  const narrow = matchMedia('(max-width:700px)').matches;
   for (const k in pos) {
     const i = +k, p = V.players[i];
     seats += `<div class="seat s-${pos[i]}${playing && H.turn === i ? ' turn' : ''}">
-      <div class="fig">${avOf(p, true, i)}</div>
+      <div class="fig">${avOf(p, true, i, ({ left: 1, right: -1 }[pos[i]] || 0) * (narrow ? .3 : .75), playing && H.turn === i)}</div>
       <div class="plate">${p.bot && Array.isArray(p.av) ? '<em title="Yerine bot oynuyor">🤖</em>' : ''}
         <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span></div>
         ${backHTML(p.n).replace('tile back', 'tile back s')}

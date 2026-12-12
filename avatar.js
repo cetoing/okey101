@@ -6,6 +6,7 @@ const EYEC = ['#5b3a1e', '#2b1d14', '#4b7a3c', '#3f78b5', '#8a6a2f', '#6b7280'];
 const TOPC = ['#1f2937', '#f3f4f6', '#dc2626', '#2563eb', '#16a34a', '#f59e0b', '#7c3aed', '#db2777', '#0d9488', '#14532d', '#56682c'];
 const BGC = ['#fde68a', '#bfdbfe', '#bbf7d0', '#fecaca', '#ddd6fe', '#fed7aa', '#e5e7eb', '#99f6e4', '#475569', '#7f1d1d'];
 
+export const PAL = { SKIN, HAIRC, EYEC, TOPC, BGC };
 export const FIELDS = [
   { k: 'Ten', colors: SKIN },
   { k: 'Saç', names: ['Kel', 'Kısa', 'Sıfır', 'Yana taralı', 'Kabarık', 'Kıvırcık', 'Afro', 'Uzun düz', 'Uzun dalgalı', 'Küt', 'Topuz', 'At kuyruğu', 'Omuz hizası', 'Dalgalı', 'Dik'] },

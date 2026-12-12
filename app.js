@@ -5,13 +5,17 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { } return null; };
 const SLOTS = 30;
+const AV = ['🦊', '🐼', '🦁', '🐯', '🐸', '🐵', '🐙', '🦉', '🐺', '🐻', '🐰', '🐲', '🦄', '🐧', '🐨', '🐷'];
+const avOf = p => p.bot && !(p.av >= 0) ? '🤖' : AV[p.av] || '🙂';
 
 let token = ls('okey_token');
 if (!token) { token = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now(); ls('okey_token', token); }
 let myName = ls('okey_name') || '';
+let myAv = +(ls('okey_av') ?? Math.floor(Math.random() * 16)) % 16;
+let lastHb = 0, turnKey = '', turnSince = 0, lastAway = 0, reclaimAt = 0;
 let code = (new URLSearchParams(location.search).get('oda') || '').toUpperCase();
 let V = null, sel = new Set(), staged = [], rack = [], rackKey = '';
-let modal = null, seenResult = 0, lastFetch = 0, rtOk = false, drag = null, logSeen = 0, busy = false, tickTimer = 0, joined = false;
+let modal = null, seenResult = 0, lastFetch = 0, rtOk = false, drag = null, logSeen = 0, busy = false, tickTimer = 0, joined = false, fresh = null, freshAt = 0;
 
 // ---------- Sunucu ----------
 async function api(action, extra = {}, quiet = false) {
@@ -19,28 +23,39 @@ async function api(action, extra = {}, quiet = false) {
     const r = await fetch(C.api, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(C.key ? { apikey: C.key, Authorization: 'Bearer ' + C.key } : {}) },
-      body: JSON.stringify({ action, token, code, ...extra }),
+      body: JSON.stringify({ action, token, code, ...(Date.now() - lastHb > 8000 ? { hb: 1 } : {}), ...extra }),
     });
+    lastHb = Date.now();
     const out = await r.json();
     if (out.error || !out.code) { if (!quiet) toast(out.error || out.message || 'Sunucuya ulaşılamadı.'); return null; }
     lastFetch = Date.now();
     setView(out);
     return out;
   } catch (e) {
+    console.error(e);
     if (!quiet) toast('Bağlantı hatası. İnternetini kontrol et.');
     return null;
   }
 }
+const raw = body => fetch(C.api, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', ...(C.key ? { apikey: C.key, Authorization: 'Bearer ' + C.key } : {}) },
+  body: JSON.stringify({ token, code, ...body }),
+}).then(r => r.json()).catch(() => null);
 const act = async (action, extra) => { if (busy) return null; busy = true; const r = await api(action, extra); busy = false; return r; };
 const refresh = () => code && joined && api('state', {}, true);
 
 function setView(v) {
   if (V && v.code === V.code && v.v < V.v) return;
   const wasTurn = V && V.hand && V.phase === 'playing' && V.hand.turn === V.me;
+  const old = V && V.hand && V.code === v.code && V.handNo === v.handNo && v.hand ? new Set(V.hand.mine) : null;
   V = v; code = v.code; joined = true;
   if (new URLSearchParams(location.search).get('oda') !== code) history.replaceState(null, '', '?oda=' + code);
   if (v.hand) {
     const mine = new Set(v.hand.mine);
+    // Yeni gelen taşı işaretle
+    const came = old ? v.hand.mine.filter(id => !old.has(id)) : [];
+    if (came.length === 1) { fresh = came[0]; freshAt = Date.now(); }
+    if (v.phase !== 'playing' || v.hand.turn !== v.me || !mine.has(fresh)) fresh = null;
     sel = new Set([...sel].filter(id => mine.has(id)));
     staged = staged.filter(g => g.every(id => mine.has(id)));
     if (v.phase !== 'playing' || v.players[v.me]?.opened) staged = [];
@@ -49,8 +64,12 @@ function setView(v) {
   }
   if (v.result && (v.phase === 'handEnd' || v.phase === 'gameOver') && seenResult !== v.result.handNo) { seenResult = v.result.handNo; modal = 'result'; }
   if (v.phase === 'playing' && modal === 'result') modal = null;
-  const fresh = v.log.slice(Math.max(0, v.log.length - 3)).join(' ');
-  if (logSeen !== fresh) { if (logSeen && v.log.length) toast(v.log[v.log.length - 1], 2600); logSeen = fresh; }
+  const logKey = v.log.slice(Math.max(0, v.log.length - 3)).join(' ');
+  if (logSeen !== logKey) { if (logSeen && v.log.length) toast(v.log[v.log.length - 1], 2600); logSeen = logKey; }
+  const tk = v.hand ? `${v.handNo}:${v.hand.turn}:${v.phase}` : '';
+  if (tk !== turnKey) { turnKey = tk; turnSince = Date.now(); }
+  // Bağlantım koptuğu için yerime bot geçtiyse koltuğumu geri al
+  if (v.me >= 0 && v.players[v.me].away && !document.hidden && Date.now() - reclaimAt > 5000) { reclaimAt = Date.now(); setTimeout(() => api('join', {}, true), 0); }
   clearTimeout(tickTimer);
   if (v.phase === 'playing' && v.me >= 0 && v.players[v.hand.turn].bot) {
     const at = v.v;
@@ -73,7 +92,13 @@ async function connectRT() {
     }, 500);
   } catch { rtOk = false; }
 }
-setInterval(() => { if (document.hidden) return; if (Date.now() - lastFetch > (rtOk ? 9000 : 2000)) { lastFetch = Date.now(); refresh(); } }, 500);
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - lastFetch > (rtOk ? 9000 : 2000)) { lastFetch = Date.now(); refresh(); }
+  // Sırası gelen oyuncu uzun süredir oynamıyorsa sunucuya sor: bağlı değilse yerine bot geçer
+  if (V && V.phase === 'playing' && V.me >= 0 && V.hand.turn !== V.me && !V.players[V.hand.turn].bot
+    && Date.now() - turnSince > 45000 && Date.now() - lastAway > 15000) { lastAway = Date.now(); api('tick', { v: V.v }, true); }
+}, 500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
 // ---------- Istaka ----------
@@ -112,6 +137,27 @@ function arrangedCift(ids) {
   return [...out, ...sorted(ids.filter(id => !used.has(id)), true)];
 }
 const orderGroup = g => { const a = analyze(g, V.hand.okey); return a ? a.ids : g; };
+// Istakada yan yana duran taşlardan per ve çift sayımı (boşluk ve satır sonu grubu böler)
+function rackCount() {
+  const ok = V.hand.okey, hid = new Set(staged.flat());
+  const cols = matchMedia('(max-height:520px)').matches || !matchMedia('(max-width:700px)').matches ? 15 : 10;
+  let pts = 0, pairs = 0, run = [];
+  const flush = () => {
+    const n = run.length, best = new Array(n + 1).fill(0), bp = new Array(n + 1).fill(0);
+    for (let i = 1; i <= n; i++) {
+      best[i] = best[i - 1]; bp[i] = bp[i - 1];
+      for (let j = i - 3; j >= 0 && i - j <= 13; j--) { const a = analyze(run.slice(j, i), ok); if (a) best[i] = Math.max(best[i], best[j] + a.pts); }
+      if (i >= 2 && isPair(run.slice(i - 2, i), ok)) bp[i] = Math.max(bp[i], bp[i - 2] + 1);
+    }
+    pts += best[n]; pairs += bp[n]; run = [];
+  };
+  rack.forEach((id, i) => {
+    if (i % cols === 0) flush();
+    if (id != null && !hid.has(id)) run.push(id); else flush();
+  });
+  flush();
+  return { pts, pairs };
+}
 const handIds = () => { const st = new Set(staged.flat()); return V.hand.mine.filter(id => !st.has(id)); };
 
 // ---------- Çizim ----------
@@ -131,10 +177,13 @@ function render() {
   app.insertAdjacentHTML('beforeend', modalHTML());
 }
 
+const avPicker = () => `<div class="avpick">${AV.map((a, i) => `<button class="${i === myAv ? 'on' : ''}" data-act="pickAv" data-i="${i}">${a}</button>`).join('')}</div>`;
+
 function lobbyHTML() {
   return `<div class="lobby"><div class="card">
     <h1>101 Okey</h1><p class="sub">Arkadaşlarınla aynı masada, tarayıcıdan.</p>
     <label>Adın</label><input id="name" maxlength="16" placeholder="Adını yaz" value="${esc(myName)}">
+    <label>Karakterin</label>${avPicker()}
     ${code ? `<button class="btn big" data-act="join">${esc(code)} odasına katıl</button><button class="btn ghost" data-act="clearCode">Başka oda</button>`
       : `<button class="btn big" data-act="create">Yeni oda kur</button>
     <div class="or">ya da</div>
@@ -146,7 +195,7 @@ function lobbyHTML() {
 function roomHTML() {
   const seats = [0, 1, 2, 3].map(i => {
     const p = V.players[i];
-    return p ? `<li><span>${p.bot ? '🤖' : '🙂'} ${esc(p.name)}${p.host ? ' <em>oda sahibi</em>' : ''}${i === V.me ? ' <em>sen</em>' : ''}</span>
+    return p ? `<li><span><i class="av sm">${avOf(p)}</i> ${esc(p.name)}${p.host ? ' <em>oda sahibi</em>' : ''}${i === V.me ? ' <em>sen</em>' : ''}</span>
       ${V.host && !p.host ? `<button class="x" data-act="kick" data-seat="${i}">Çıkar</button>` : ''}</li>` : `<li class="empty">Boş koltuk</li>`;
   }).join('');
   return `<div class="lobby"><div class="card">
@@ -154,6 +203,7 @@ function roomHTML() {
     <p class="sub">Bu linki arkadaşlarına gönder, girince masaya otururlar.</p>
     <div class="row"><button class="btn" data-act="copy">Linki kopyala</button>${navigator.share ? '<button class="btn" data-act="share">Paylaş</button>' : ''}</div>
     <ul class="seats">${seats}</ul>
+    <label>Karakterin</label>${avPicker()}
     ${V.host ? `
       <div class="row opts"><label>El sayısı <select id="hands">${[1, 3, 5, 7, 9, 11].map(n => `<option ${n === V.opts.hands ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label><input type="checkbox" id="kat" ${V.opts.katlamali ? 'checked' : ''}> Katlamalı</label></div>
@@ -167,40 +217,45 @@ function roomHTML() {
 function gameHTML() {
   const H = V.hand, N = V.players.length, me = V.me < 0 ? 0 : V.me, P = V.players[me];
   const playing = V.phase === 'playing', myTurn = playing && H.turn === V.me;
-  const prev = (me + N - 1) % N;
-  const order = []; for (let k = N - 1; k >= 1; k--) order.push((me + N - k) % N); // soldan sağa: bir önceki ... bir sonraki
-  const opps = order.map(i => {
-    const p = V.players[i], top = H.discards[i].at(-1);
-    return `<div class="opp${playing && H.turn === i ? ' turn' : ''}">
-      <div class="who"><b>${p.bot ? '🤖 ' : ''}${esc(p.name)}</b><span>${p.score} puan</span>
-      <span class="tag ${p.opened ? 'on' : ''}">${p.opened === 'cift' ? p.openVal + ' çift açtı' : p.opened ? p.openVal + ' açtı' : 'açmadı'}</span></div>
-      <div class="mini">${backHTML(p.n)}${top != null ? tileHTML(top, 's') : '<div class="tile s ghost"></div>'}</div>
+  const prev = (me + N - 1) % N, next = (me + 1) % N;
+  // Oturma düzeni: bir önceki oyuncu solda, bir sonraki sağda, diğeri karşıda
+  const pos = {};
+  if (N === 2) pos[prev] = 'top'; else { pos[prev] = 'left'; pos[next] = 'right'; if (N === 4) pos[(me + 2) % 4] = 'top'; }
+  const tag = (p, self) => p.opened === 'cift' ? `${p.openVal} çift açtı${self ? 'n' : ''}` : p.opened ? `${p.openVal} açtı${self ? 'n' : ''}` : `açmadı${self ? 'n' : ''}`;
+  const meldHTML = m => `<div class="meld${m.type === 'pair' ? ' pair' : ''}" data-meld="${m.id}">${m.ids.map(id => tileHTML(id, 's')).join('')}</div>`;
+  const zone = (i, where) => `<div class="zone z-${where}">${H.melds.filter(m => m.owner === i).map(meldHTML).join('')}</div>`;
+  let seats = '', zones = zone(me, 'me');
+  for (const k in pos) {
+    const i = +k, p = V.players[i];
+    seats += `<div class="seat s-${pos[i]}${playing && H.turn === i ? ' turn' : ''}">
+      <div class="av">${avOf(p)}${p.bot && p.av >= 0 ? '<em>🤖</em>' : ''}</div>
+      <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span></div>
+      ${backHTML(p.n).replace('tile back', 'tile back s')}
       ${V.host && !p.bot && playing ? `<button class="x" data-act="makeBot" data-seat="${i}" title="Yerine bot oynasın">🤖</button>` : ''}
     </div>`;
-  }).join('');
+    zones += zone(i, pos[i]);
+  }
+  const top = (i, cls) => { const t = H.discards[i].at(-1); return t != null ? tileHTML(t, cls) : `<div class="tile ghost ${cls}"></div>`; };
+  const across = Object.keys(pos).find(k => pos[k] === 'top');
+  const corners = (N >= 3 ? `<div class="spot d-tr"><label>Attığı</label>${top(next, 's')}</div>` : '')
+    + (N === 4 ? `<div class="spot d-tl"><label>Attığı</label>${top(+across, 's')}</div>` : '');
 
-  const groups = V.players.map((p, i) => {
-    const ms = H.melds.filter(m => m.owner === i);
-    return ms.length ? `<div class="mrow"><span class="mname">${esc(p.name)}</span>${ms.map(m =>
-      `<div class="meld${m.type === 'pair' ? ' pair' : ''}" data-meld="${m.id}">${m.ids.map(id => tileHTML(id, 's')).join('')}</div>`).join('')}</div>` : '';
-  }).join('');
-
-  const side = H.discards[prev].at(-1), mineTop = H.discards[me].at(-1);
+  const can = myTurn && H.drawn && !P.bot;
   const s = [...sel];
   let status;
   if (!playing) status = 'El bitti.';
   else if (P.bot && V.me >= 0) status = 'Yerine bot oynuyor. <button class="link" data-act="back">Geri dön</button>';
   else if (!myTurn) status = `Sıra: <b>${esc(V.players[H.turn].name)}</b>`;
-  else if (!H.drawn) status = `<b>Sıra sende.</b> Ortadan taş çek${H.canSide ? ' ya da soldan gelen taşı al' : ''}.`;
+  else if (!H.drawn) status = `<b>Sıra sende.</b> Ortadaki taşı${H.canSide ? ' ya da soldan gelen taşı' : ''} ıstakana sürükle.`;
   else if (H.taken != null && H.mine.includes(H.taken)) status = 'Yandan aldığın taşı bu tur perde kullanmalısın.';
   else if (!P.opened) status = `<b>Sıra sende.</b> Açmak için ${H.needSeri} puan ya da ${H.needCift} çift gerekli. Açmayacaksan bir taş at.`;
   else status = '<b>Sıra sende.</b> Taş seçip masadaki pere dokunarak işle ya da bir taş at.';
+  if (fresh != null && can) status = `<span class="came">Gelen taş ${tileHTML(fresh, 's')}</span> ${status}`;
   if (s.length >= 2) {
     const a = analyze(s, H.okey);
     status += ` <span class="pill">${a ? 'Seçili per: ' + a.pts + ' puan' : isPair(s, H.okey) ? 'Seçili: çift' : 'Seçili taşlar per değil'}</span>`;
   }
 
-  const can = myTurn && H.drawn && !P.bot;
   const btn = (a, t, on = true, cls = '') => `<button class="btn ${cls}" data-act="${a}" ${on ? '' : 'disabled'}>${t}</button>`;
   let bar = btn('sortSeri', 'Seri diz', true, 'ghost') + btn('sortCift', 'Çift diz', true, 'ghost');
   if (can && !P.opened) bar += btn('stage', 'Per ekle', s.length >= 2) + btn('find', 'Per bul');
@@ -218,25 +273,29 @@ function gameHTML() {
       ${btn('open', 'Elini aç', ok, 'big')}${btn('unstageAll', 'Vazgeç', true, 'ghost')}</div></div>`;
   }
 
+  const rc = rackCount();
+  const counter = V.me >= 0 ? `<div class="count${!P.opened && (rc.pts >= H.needSeri || rc.pairs >= H.needCift) ? ' ok' : ''}">Elin: <b>${rc.pts}</b> puan · <b>${rc.pairs}</b> çift</div>` : '';
   const hid = new Set(staged.flat());
-  const slots = rack.map((id, i) => `<div class="slot" data-slot="${i}">${id != null && !hid.has(id) ? tileHTML(id, (sel.has(id) ? 'sel' : '') + (id === H.taken ? ' taken' : '')) : ''}</div>`).join('');
+  const pop = Date.now() - freshAt < 700 ? ' pop' : '';
+  const slots = rack.map((id, i) => `<div class="slot" data-slot="${i}">${id != null && !hid.has(id) ? tileHTML(id, (sel.has(id) ? 'sel' : '') + (id === H.taken ? ' taken' : '') + (id === fresh ? ' fresh' + pop : '')) : ''}</div>`).join('');
 
   return `<div class="game">
     <div class="top"><button class="btn ghost" data-act="menu">☰</button>
       <div class="info">Oda <b>${V.code}</b> · El ${V.handNo}/${V.opts.hands}${V.opts.katlamali ? ' · Katlamalı' : ''}</div>
       <button class="btn ghost" data-act="scores">Puanlar</button></div>
-    <div class="opps">${opps}</div>
-    <div class="melds">${groups || '<p class="hint">Henüz kimse açmadı.</p>'}</div>
-    <div class="mid">
-      <div class="spot${myTurn && H.canSide ? ' glow' : ''}" data-act="side"><label>Soldan gelen</label>${side != null ? tileHTML(side) : '<div class="tile ghost"></div>'}</div>
-      <div class="spot${myTurn && !H.drawn ? ' glow' : ''}" data-act="draw"><label>Orta (${H.pile})</label>${H.pile ? backHTML('') : '<div class="tile ghost"></div>'}</div>
-      <div class="spot"><label>Gösterge</label>${tileHTML(H.ind)}</div>
-      <div class="spot${can ? ' drop' : ''}" data-act="discard" data-drop="discard"><label>Attığın</label>${mineTop != null ? tileHTML(mineTop) : '<div class="tile ghost"></div>'}</div>
-      <div class="me${myTurn ? ' turn' : ''}"><b>${esc(P.name)}</b><span>${P.score} puan</span>
-        <span class="tag ${P.opened ? 'on' : ''}">${P.opened === 'cift' ? P.openVal + ' çift açtın' : P.opened ? P.openVal + ' açtın' : 'açmadın'}</span></div>
-    </div>
+    <div class="scene"><div class="table melds n${N}">
+      ${seats}${zones}${corners}
+      <div class="center">
+        <div class="spot${myTurn && !H.drawn ? ' glow' : ''}" data-act="draw"><label>Orta (${H.pile})</label>${H.pile ? backHTML('') : '<div class="tile ghost"></div>'}</div>
+        <div class="spot"><label>Gösterge</label>${tileHTML(H.ind)}</div>
+        <div class="spot"><label>Okey</label>${tileHTML(H.okey.c + 4 * (H.okey.n - 1))}</div>
+      </div>
+      <div class="spot d-bl${myTurn && H.canSide ? ' glow' : ''}" data-act="side"><label>Soldan gelen</label>${top(prev, '')}</div>
+      <div class="spot d-br${can ? ' drop' : ''}" data-act="discard" data-drop="discard"><label>Attığın</label>${top(me, '')}</div>
+    </div></div>
     <div class="status">${status}</div>
     ${stg}
+    <div class="mebar"><div class="me${myTurn ? ' turn' : ''}"><i class="av sm">${avOf(P)}</i><b>${esc(P.name)}</b><span>${P.score} puan</span><span class="tag ${P.opened ? 'on' : ''}">${tag(P, true)}</span></div>${counter}</div>
     <div class="bar">${bar}</div>
     <div class="rack">${slots}</div>
   </div>`;
@@ -291,12 +350,13 @@ function toast(msg, ms = 3200) {
 const link = () => `${location.origin}${location.pathname}?oda=${V.code}`;
 const readName = () => { const el = $('#name'); if (el) { myName = el.value.trim(); ls('okey_name', myName); } return myName; };
 const A = {
-  async create() { if (!readName()) return toast('Önce adını yaz.'); code = ''; await act('create', { name: myName }); },
+  async create() { if (!readName()) return toast('Önce adını yaz.'); code = ''; await act('create', { name: myName, av: myAv }); },
+  pickAv(el) { myAv = +el.dataset.i; ls('okey_av', myAv); if (V) act('avatar', { av: myAv }); else { readName(); render(); } },
   async join() {
     const c = code || ($('#code')?.value || '').trim().toUpperCase();
     if (!readName()) return toast('Önce adını yaz.');
     if (c.length !== 4) return toast('4 harfli oda kodunu yaz.');
-    code = c; if (!await act('join', { name: myName })) { if (!V) render(); }
+    code = c; if (!await act('join', { name: myName, av: myAv })) { if (!V) render(); }
   },
   clearCode() { code = ''; history.replaceState(null, '', location.pathname); render(); },
   async copy() { try { await navigator.clipboard.writeText(link()); toast('Link kopyalandı.'); } catch { toast(link(), 8000); } },
@@ -307,9 +367,9 @@ const A = {
   back: () => act('join', {}),
   rules() { modal = 'rules'; render(); }, menu() { modal = 'menu'; render(); }, scores() { modal = 'scores'; render(); },
   close() { modal = null; render(); }, closeBg(el, e) { if (e.target === el) { modal = null; render(); } },
-  leave() { V = null; code = ''; joined = false; modal = null; history.replaceState(null, '', location.pathname); render(); },
-  draw() { if (myTurn() && !V.hand.drawn) act('draw', { from: 'pile' }); },
-  side() { if (myTurn() && V.hand.canSide) act('draw', { from: 'side' }); },
+  leave() { raw({ action: 'leave' }); V = null; code = ''; joined = false; modal = null; history.replaceState(null, '', location.pathname); render(); },
+  draw() { if (myTurn() && !V.hand.drawn) toast('Taşı almak için ıstakana sürükle.'); },
+  side() { if (myTurn() && V.hand.canSide) toast('Taşı almak için ıstakana sürükle.'); },
   return: () => act('return'),
   discard() { if (sel.size === 1) discard([...sel][0]); else if (myTurn() && V.hand.drawn) toast('Atmak için tek bir taş seç ya da taşı buraya sürükle.'); },
   sortSeri() { layout(arrangedSeri(handIds())); render(); },
@@ -342,6 +402,14 @@ async function discard(id) {
     if (isIslek(id, H.melds, H.okey) && !window.confirm('Bu taş masadaki bir pere işliyor. Atarsan 101 ceza yazılır. Yine de atılsın mı?')) return;
   }
   if (await act('discard', { id })) { sel.clear(); render(); }
+}
+async function drawTo(from, slot) {
+  if (!myTurn() || V.hand.drawn) return;
+  const before = new Set(V.hand.mine);
+  const r = await act('draw', { from });
+  if (!r) return;
+  const id = r.hand.mine.find(x => !before.has(x));
+  if (id != null && slot != null) { moveTo(id, slot); render(); }
 }
 async function layoff(meldId, ids) {
   if (!myTurn() || !V.hand.drawn) return;
@@ -381,9 +449,13 @@ function moveTo(id, i) {
 
 // Sürükle-bırak (fare ve dokunmatik)
 document.addEventListener('pointerdown', e => {
+  if (e.button > 0) return;
   const t = e.target.closest('.rack .tile');
-  if (!t || e.button > 0) return;
-  drag = { id: +t.dataset.id, x: e.clientX, y: e.clientY, el: t, ghost: null };
+  if (t) { drag = { id: +t.dataset.id, x: e.clientX, y: e.clientY, el: t, ghost: null }; return; }
+  const sp = e.target.closest('.spot[data-act=draw], .spot[data-act=side]');
+  const el = sp && sp.querySelector('.tile:not(.ghost)');
+  if (!el || !myTurn() || V.hand.drawn || (sp.dataset.act === 'side' && !V.hand.canSide)) return;
+  drag = { from: sp.dataset.act === 'side' ? 'side' : 'pile', x: e.clientX, y: e.clientY, el, ghost: null };
 });
 document.addEventListener('pointermove', e => {
   if (!drag) return;
@@ -402,12 +474,17 @@ const endDrag = e => {
   if (!drag) return;
   const d = drag; drag = null;
   if (!d.ghost) {
-    if (e.type === 'pointerup') { sel.has(d.id) ? sel.delete(d.id) : sel.add(d.id); render(); }
+    if (e.type === 'pointerup' && !d.from) { sel.has(d.id) ? sel.delete(d.id) : sel.add(d.id); render(); }
     return;
   }
   d.ghost.remove();
   const at = e.type === 'pointerup' ? document.elementFromPoint(e.clientX, e.clientY) : null;
   const slot = at?.closest('.rack .slot'), drop = at?.closest('[data-drop]'), meld = at?.closest('.melds [data-meld]');
+  if (d.from) {
+    render();
+    if (at?.closest('.rack')) drawTo(d.from, slot ? +slot.dataset.slot : null);
+    return;
+  }
   if (slot) moveTo(d.id, +slot.dataset.slot);
   render();
   if (drop) discard(d.id); else if (meld) layoff(+meld.dataset.meld, [d.id]);
@@ -420,10 +497,7 @@ document.addEventListener('pointercancel', endDrag);
   render();
   connectRT();
   if (code) {
-    const r = await fetch(C.api, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(C.key ? { apikey: C.key, Authorization: 'Bearer ' + C.key } : {}) },
-      body: JSON.stringify({ action: 'state', token, code }),
-    }).then(r => r.json()).catch(() => null);
+    const r = await raw({ action: 'state', hb: 1 });
     if (r && r.code && r.me >= 0) setView(r);
     else if (r && r.error) { toast(r.error); code = ''; history.replaceState(null, '', location.pathname); render(); }
   }

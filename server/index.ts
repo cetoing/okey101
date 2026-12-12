@@ -15,6 +15,7 @@ const store = {
   async create(code: string, state: unknown) {
     const old = new Date(Date.now() - 7 * 864e5).toISOString();
     rest(`?updated_at=lt.${old}`, { method: "DELETE" }).catch(() => {});
+    fetch(`${URL_}/rest/v1/presence?at=lt.${old}`, { method: "DELETE", headers: H }).catch(() => {});
     const r = await rest("", { method: "POST", body: JSON.stringify({ code, state, v: 1 }), headers: { Prefer: "return=minimal" } });
     await r.body?.cancel();
     return r.ok;
@@ -26,6 +27,20 @@ const store = {
     });
     const rows = r.ok ? await r.json() : [];
     return rows.length === 1;
+  },
+  async beat(code: string, token: string) {
+    try {
+      const r = await fetch(`${URL_}/rest/v1/presence`, {
+        method: "POST", headers: { ...H, Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ code, token, at: new Date().toISOString() }),
+      });
+      await r.body?.cancel();
+    } catch (_) { /* önemli değil */ }
+  },
+  async seen(code: string, token: string) {
+    const r = await fetch(`${URL_}/rest/v1/presence?code=eq.${encodeURIComponent(code)}&token=eq.${encodeURIComponent(token)}&select=at`, { headers: H });
+    const rows = r.ok ? await r.json() : [];
+    return rows[0] ? Date.parse(rows[0].at) : 0;
   },
 };
 

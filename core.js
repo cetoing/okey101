@@ -5,15 +5,17 @@ const fail = m => { throw new Error(m); };
 const rnd = n => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; };
 const LETTERS = 'ABCDEFGHJKLMNPRSTUVYZ';
 export const newCode = () => Array.from({ length: 4 }, () => LETTERS[rnd(LETTERS.length)]).join('');
+const AWAY_MS = 60000;
 const BOTS = ['Bot Ayşe', 'Bot Mehmet', 'Bot Zeynep', 'Bot Can'];
 
 export function newRoom(code, token, name) {
   return {
     code, host: token, phase: 'lobby', opts: { hands: 5, katlamali: false },
-    players: [{ token, name: cleanName(name), bot: false, score: 0 }],
+    players: [{ token, name: cleanName(name), bot: false, score: 0, av: 0 }],
     handNo: 0, starter: 0, hand: null, log: [], result: null, mid: 1,
   };
 }
+const cleanAv = (a, d) => Number.isInteger(a) && a >= 0 && a < 16 ? a : d;
 const cleanName = n => (String(n || '').trim().slice(0, 16)) || 'Oyuncu';
 const say = (S, t) => { S.log.push(t); if (S.log.length > 40) S.log.shift(); };
 
@@ -178,6 +180,7 @@ function endHand(S, w, wild) {
 // ---- Bot ----
 function botTurn(S) {
   const H = S.hand, s = H.turn, ok = H.okey;
+  if (H.taken != null && H.hands[s].includes(H.taken)) { if (H.laid) H.taken = null; else doReturn(S, s); }
   if (!H.drawn) doDraw(S, s, 'pile');
   const hand = () => H.hands[s];
   const tryDo = f => { try { f(); return true; } catch { return false; } };
@@ -231,15 +234,31 @@ export function apply(S, a, token) {
   const H = S.hand;
   switch (a.action) {
     case 'join':
-      if (s >= 0) { if (a.name) S.players[s].name = cleanName(a.name); S.players[s].bot = false; return; }
+      if (s >= 0) {
+        const p = S.players[s];
+        if (a.name) p.name = cleanName(a.name);
+        p.av = cleanAv(a.av, p.av);
+        if (p.bot && S.phase !== 'lobby') say(S, `${p.name} oyuna geri döndü.`);
+        p.bot = false; p.away = false;
+        return;
+      }
       if (S.phase !== 'lobby') fail('Oyun başlamış, bu odaya artık katılamazsın.');
       if (S.players.length >= 4) fail('Oda dolu.');
-      S.players.push({ token, name: cleanName(a.name), bot: false, score: 0 });
+      S.players.push({ token, name: cleanName(a.name), bot: false, score: 0, av: cleanAv(a.av, S.players.length) });
       return;
+    case 'avatar':
+      if (s < 0) fail('Bu odada değilsin.');
+      S.players[s].av = cleanAv(a.av, S.players[s].av);
+      return;
+    case 'leave':
+      if (s < 0) return;
+      if (S.phase === 'lobby') { if (!host) S.players.splice(s, 1); return; }
+      S.players[s].bot = true; S.players[s].away = false;
+      return say(S, `${S.players[s].name} oyundan çıktı, yerine bot oynuyor.`);
     case 'addBot':
       if (!host || S.phase !== 'lobby') fail('Sadece oda sahibi bot ekleyebilir.');
       if (S.players.length >= 4) fail('Oda dolu.');
-      S.players.push({ token: 'bot-' + S.mid++, name: BOTS.find(n => !S.players.some(p => p.name === n)), bot: true, score: 0 });
+      S.players.push({ token: 'bot-' + S.mid++, name: BOTS.find(n => !S.players.some(p => p.name === n)), bot: true, score: 0, av: -1 });
       return;
     case 'kick':
       if (!host || S.phase !== 'lobby' || !S.players[a.seat] || S.players[a.seat].token === S.host) fail('Çıkarılamadı.');
@@ -270,7 +289,13 @@ export function apply(S, a, token) {
       S.players[a.seat].bot = true;
       return say(S, `${S.players[a.seat].name} yerine bot oynuyor.`);
     case 'tick':
-      if (S.phase === 'playing' && S.players[H.turn].bot) botTurn(S);
+      if (S.phase !== 'playing') return;
+      if (a._away && !S.players[H.turn].bot) {
+        const p = S.players[H.turn];
+        p.bot = true; p.away = true;
+        say(S, `${p.name} bağlantıda değil, yerine bot oynuyor.`);
+      }
+      if (S.players[H.turn].bot) botTurn(S);
       return;
   }
   if (s < 0) fail('Bu odada değilsin.');
@@ -296,7 +321,7 @@ export function view(S, token, v) {
   const out = {
     v, code: S.code, phase: S.phase, opts: S.opts, me, host: token === S.host, handNo: S.handNo,
     players: S.players.map((p, i) => ({
-      name: p.name, bot: p.bot, score: p.score, host: p.token === S.host,
+      name: p.name, bot: p.bot, away: !!p.away, av: p.av ?? i, score: p.score, host: p.token === S.host,
       n: H ? H.hands[i].length : 0, opened: H ? H.opened[i] : null, openVal: H ? H.openVal[i] : 0, pen: H ? H.pen[i] : 0,
     })),
     log: S.log.slice(-12), result: S.result,
@@ -310,24 +335,36 @@ export function view(S, token, v) {
   return out;
 }
 
-// store: { get(code) -> {state, v} | null, create(code, state) -> bool, put(code, state, v) -> bool }
+// store: { get(code) -> {state, v} | null, create(code, state) -> bool, put(code, state, v) -> bool,
+//          beat(code, token), seen(code, token) -> ms }
 export async function handle(body, store, notify) {
   const token = String(body.token || '');
   if (token.length < 8 || token.startsWith('bot-')) return { error: 'Geçersiz oturum.' };
   try {
+    delete body._away;
     if (body.action === 'create') {
       for (let i = 0; i < 8; i++) {
         const code = newCode(), S = newRoom(code, token, body.name);
-        if (await store.create(code, S)) return view(S, token, 1);
+        S.players[0].av = cleanAv(body.av, 0);
+        if (await store.create(code, S)) { await store.beat(code, token); return view(S, token, 1); }
       }
       fail('Oda kurulamadı, tekrar dene.');
     }
     const code = String(body.code || '').toUpperCase().trim();
+    if (body.hb || !['state', 'tick'].includes(body.action)) await store.beat(code, token);
     for (let i = 0; i < 4; i++) {
       const row = await store.get(code);
       if (!row) fail('Böyle bir oda yok. Kodu kontrol et.');
       if (body.action === 'state') return view(row.state, token, row.v);
       if (body.action === 'tick' && body.v !== row.v) return view(row.state, token, row.v);
+      if (body.action === 'tick' && row.state.phase === 'playing') {
+        // Sırası gelen oyuncu bir dakikadır bağlı değilse yerine bot oynar
+        const p = row.state.players[row.state.hand.turn];
+        if (!p.bot) {
+          if (p.token === token || Date.now() - await store.seen(code, p.token) < AWAY_MS) return view(row.state, token, row.v);
+          body._away = true;
+        }
+      }
       apply(row.state, body, token);
       if (await store.put(code, row.state, row.v)) {
         await notify(code, row.v + 1);

@@ -144,6 +144,10 @@ input,select{user-select:text;-webkit-user-select:text}
 .tile.fresh.pop{animation:pop .65s ease-out}
 @keyframes pop{0%{transform:scale(2.1) rotate(-8deg);opacity:.2}55%{transform:scale(1.5)}100%{transform:none}}
 .tile.back{background:linear-gradient(#c98b4b,#a86b30);color:#fff3d6;box-shadow:0 2px 0 #7a4b1e}
+.tile.flip{background:linear-gradient(#c98b4b,#a86b30)}
+.tile.flip b,.tile.flip i{visibility:hidden}
+.tile.flip::after{color:#fff3d6;opacity:.55}
+.pen{color:#ff8a80;font-weight:700;font-size:10.5px;white-space:nowrap}
 .tile.back b{font-size:42cqw}
 .tile.ghost{background:rgba(255,255,255,.06);box-shadow:none;border:1px dashed rgba(255,255,255,.25)}
 .tile.sel{transform:translateY(-14%);box-shadow:0 0 0 3px #4cc9f0,0 6px 8px rgba(0,0,0,.4)}
@@ -163,6 +167,7 @@ input,select{user-select:text;-webkit-user-select:text}
 .rules p{margin:0 0 8px;font-size:14px}
 #toast{position:fixed;left:50%;top:6px;transform:translate(-50%,-20px);background:#1b1b1b;color:#fff;padding:9px 16px;border-radius:22px;opacity:0;pointer-events:none;transition:.25s;z-index:200;max-width:92vw;text-align:center;font-size:14px}
 #toast.show{opacity:.96;transform:translate(-50%,0)}
+#toast.warn{background:#b3261e;font-weight:700}
 
 @media (min-width:1000px){
   .table .tile.s{--w:30px}

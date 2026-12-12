@@ -1,7 +1,7 @@
 import { tile, eff, analyze, isPair, solve, findPairs, isIslek } from './engine.js';
-import { FIELDS, PAL, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=5';
-import { FRIENDS } from './friends.js?v=5';
-import * as C3 from './char3d.js?v=5';
+import { FIELDS, PAL, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=6';
+import { FRIENDS } from './friends.js?v=6';
+import * as C3 from './char3d.js?v=6';
 
 const C = window.OKEY || { api: '/api' };
 const $ = s => document.querySelector(s);
@@ -30,7 +30,7 @@ if (!myAv) myAv = randomAvatar();
 const saveAv = () => ls('okey_av2', JSON.stringify(myAv));
 let lastHb = 0, turnKey = '', turnSince = 0, lastAway = 0, reclaimAt = 0;
 let code = (new URLSearchParams(location.search).get('oda') || '').toUpperCase();
-let V = null, sel = new Set(), staged = [], rack = [], rackKey = '';
+let V = null, sel = new Set(), staged = [], rack = [], rackKey = '', flip = new Set(), lastTap = { id: null, t: 0 };
 let modal = null, seenResult = 0, lastFetch = 0, rtOk = false, drag = null, logSeen = 0, busy = false, tickTimer = 0, joined = false, fresh = null, freshAt = 0;
 
 // ---------- Sunucu ----------
@@ -81,7 +81,7 @@ function setView(v) {
   if (v.result && (v.phase === 'handEnd' || v.phase === 'gameOver') && seenResult !== v.result.handNo) { seenResult = v.result.handNo; modal = 'result'; }
   if (v.phase === 'playing' && modal === 'result') modal = null;
   const logKey = v.log.slice(Math.max(0, v.log.length - 3)).join(' ');
-  if (logSeen !== logKey) { if (logSeen && v.log.length) toast(v.log[v.log.length - 1], 2600); logSeen = logKey; }
+  if (logSeen !== logKey) { if (logSeen && v.log.length) { const m = v.log[v.log.length - 1], c = m.includes('ceza'); toast(m, c ? 5000 : 2600, c ? 'warn' : ''); } logSeen = logKey; }
   const tk = v.hand ? `${v.handNo}:${v.hand.turn}:${v.phase}` : '';
   if (tk !== turnKey) { turnKey = tk; turnSince = Date.now(); }
   // Bağlantım koptuğu için yerime bot geçtiyse koltuğumu geri al
@@ -120,8 +120,12 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 // ---------- Istaka ----------
 function syncRack() {
   const H = V.hand, key = `okey_rack_${V.code}_${V.handNo}`;
-  if (rackKey !== key) { rackKey = key; try { rack = JSON.parse(ls(key)) || []; } catch { rack = []; } }
+  if (rackKey !== key) {
+    rackKey = key; try { rack = JSON.parse(ls(key)) || []; } catch { rack = []; }
+    try { flip = new Set(JSON.parse(ls(key + '_f')) || []); } catch { flip = new Set(); }
+  }
   const mine = new Set(H.mine);
+  flip = new Set([...flip].filter(id => mine.has(id)));
   if (!rack.length || !rack.some(x => x != null && mine.has(x))) { rack = new Array(SLOTS).fill(null); layout(arrangedSeri(H.mine)); return; }
   while (rack.length < SLOTS) rack.push(null);
   rack = rack.map(x => (x != null && mine.has(x)) ? x : null);
@@ -249,6 +253,7 @@ function gameHTML() {
   const pos = {};
   if (N === 2) pos[prev] = 'top'; else { pos[prev] = 'left'; pos[next] = 'right'; if (N === 4) pos[(me + 2) % 4] = 'top'; }
   const tag = (p, self) => p.opened === 'cift' ? `${p.openVal} çift açtı${self ? 'n' : ''}` : p.opened ? `${p.openVal} açtı${self ? 'n' : ''}` : `açmadı${self ? 'n' : ''}`;
+  const pen = p => p.pen ? `<span class="pen">+${p.pen} ceza</span>` : '';
   const meldHTML = m => `<div class="meld${m.type === 'pair' ? ' pair' : ''}" data-meld="${m.id}">${m.ids.map(id => tileHTML(id, 's')).join('')}</div>`;
   const zone = (i, where) => `<div class="zone z-${where}">${H.melds.filter(m => m.owner === i).map(meldHTML).join('')}</div>`;
   let seats = '', zones = zone(me, 'me');
@@ -258,7 +263,7 @@ function gameHTML() {
     seats += `<div class="seat s-${pos[i]}${playing && H.turn === i ? ' turn' : ''}">
       <div class="fig">${avOf(p, true, i, ({ left: 1, right: -1 }[pos[i]] || 0) * (narrow ? .3 : .75), playing && H.turn === i)}</div>
       <div class="plate">${p.bot && Array.isArray(p.av) ? '<em title="Yerine bot oynuyor">🤖</em>' : ''}
-        <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span></div>
+        <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span>${pen(p)}</div>
         ${backHTML(p.n).replace('tile back', 'tile back s')}
         ${V.host && !p.bot && playing ? `<button class="x" data-act="makeBot" data-seat="${i}" title="Yerine bot oynasın">🤖</button>` : ''}
       </div>
@@ -307,7 +312,7 @@ function gameHTML() {
   const counter = V.me >= 0 ? `<div class="count${!P.opened && (rc.pts >= H.needSeri || rc.pairs >= H.needCift) ? ' ok' : ''}">Elin: <b>${rc.pts}</b> puan · <b>${rc.pairs}</b> çift</div>` : '';
   const hid = new Set(staged.flat());
   const pop = Date.now() - freshAt < 700 ? ' pop' : '';
-  const slots = rack.map((id, i) => `<div class="slot" data-slot="${i}">${id != null && !hid.has(id) ? tileHTML(id, (sel.has(id) ? 'sel' : '') + (id === H.taken ? ' taken' : '') + (id === fresh ? ' fresh' + pop : '')) : ''}</div>`).join('');
+  const slots = rack.map((id, i) => `<div class="slot" data-slot="${i}">${id != null && !hid.has(id) ? tileHTML(id, (sel.has(id) ? 'sel' : '') + (flip.has(id) ? ' flip' : '') + (id === H.taken ? ' taken' : '') + (id === fresh ? ' fresh' + pop : '')) : ''}</div>`).join('');
 
   return `<div class="game">
     <div class="top"><button class="btn ghost" data-act="menu">☰</button>
@@ -325,7 +330,7 @@ function gameHTML() {
     </div></div>
     <div class="status">${status}</div>
     ${stg}
-    <div class="mebar"><div class="me${myTurn ? ' turn' : ''}"><i class="av sm">${avOf(P, false, me)}</i><b>${esc(P.name)}</b><span>${P.score} puan</span><span class="tag ${P.opened ? 'on' : ''}">${tag(P, true)}</span></div>${counter}</div>
+    <div class="mebar"><div class="me${myTurn ? ' turn' : ''}"><i class="av sm">${avOf(P, false, me)}</i><b>${esc(P.name)}</b><span>${P.score} puan</span><span class="tag ${P.opened ? 'on' : ''}">${tag(P, true)}</span>${pen(P)}</div>${counter}</div>
     <div class="bar">${bar}</div>
     <div class="rack">${slots}</div>
   </div>`;
@@ -333,7 +338,7 @@ function gameHTML() {
 
 function scoreRows() {
   return V.players.map((p, i) => ({ p, i })).sort((a, b) => a.p.score - b.p.score)
-    .map(({ p, i }, k) => `<tr class="${i === V.me ? 'me' : ''}"><td>${k + 1}.</td><td>${esc(p.name)}</td><td>${p.score}</td></tr>`).join('');
+    .map(({ p, i }, k) => `<tr class="${i === V.me ? 'me' : ''}"><td>${k + 1}.</td><td>${esc(p.name)}</td><td>${p.score}</td><td>${p.pen ? `<span class="pen">+${p.pen} ceza (bu el)</span>` : ''}</td></tr>`).join('');
 }
 
 function modalHTML() {
@@ -369,11 +374,12 @@ const RULES = `<h2>Kurallar</h2><div class="rules">
 <p><b>İşleme:</b> Elini açtıktan sonra yeni per açabilir, masadaki her pere taş ekleyebilirsin. Çift açan yeni seri açamaz ama seri perlere işleyebilir. Masadaki okeyi, yerine geçtiği gerçek taşı koyarak alabilirsin.</p>
 <p><b>Bitiş:</b> Son taşını atan eli bitirir. Ortadaki taşlar biterse el orada sona erer.</p>
 <p><b>Puanlama (az puan iyidir):</b> Bitiren 101 puan siler. Açamayan 202 ceza alır. Açanlar elinde kalan taşların toplamını alır (elde kalan okey 101 sayılır), çift açanlar bunun iki katını alır. Okey atarak bitirme, çift açıp bitirme ve elden bitme (kimse açmadan tek seferde) cezaları ve silinen puanı ikiye katlar.</p>
-<p><b>Cezalar:</b> Okey atmak 101, masadaki bir pere işleyen taşı atmak 101 ceza.</p></div>`;
+<p><b>Cezalar:</b> Okey atmak 101, masadaki bir pere işleyen taşı atmak 101 ceza. Ceza el sonunda puanına eklenir, el boyunca adının yanında kırmızı görünür.</p>
+<p><b>Okeyi saklama:</b> Istakandaki okeye çift tıklarsan ters döner, yine çift tıklarsan açılır.</p></div>`;
 
 let toastT = 0;
-function toast(msg, ms = 3200) {
-  const t = $('#toast'); t.textContent = msg; t.className = 'show';
+function toast(msg, ms = 3200, cls = '') {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show ' + cls;
   clearTimeout(toastT); toastT = setTimeout(() => t.className = '', ms);
 }
 
@@ -513,7 +519,18 @@ const endDrag = e => {
   if (!drag) return;
   const d = drag; drag = null;
   if (!d.ghost) {
-    if (e.type === 'pointerup' && !d.from) { sel.has(d.id) ? sel.delete(d.id) : sel.add(d.id); render(); }
+    if (e.type === 'pointerup' && !d.from) {
+      const now = Date.now(), dbl = lastTap.id === d.id && now - lastTap.t < 400;
+      lastTap = dbl ? { id: null, t: 0 } : { id: d.id, t: now };
+      sel.has(d.id) ? sel.delete(d.id) : sel.add(d.id);
+      // Okeye çift tıklama: taşı ıstakada ters çevirir (ikinci tık seçimi de geri alır)
+      if (dbl && V?.hand && eff(d.id, V.hand.okey).w) {
+        flip.has(d.id) ? flip.delete(d.id) : flip.add(d.id);
+        ls(rackKey + '_f', JSON.stringify([...flip]));
+        toast(flip.has(d.id) ? 'Okey ters çevrildi. Açmak için yine çift tıkla.' : 'Okey açıldı.', 2200);
+      }
+      render();
+    }
     return;
   }
   d.ghost.remove();

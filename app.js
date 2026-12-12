@@ -1,17 +1,22 @@
 import { tile, eff, analyze, isPair, solve, findPairs, isIslek } from './engine.js';
+import { FIELDS, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js';
+import { FRIENDS } from './friends.js';
 
 const C = window.OKEY || { api: '/api' };
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { } return null; };
 const SLOTS = 30;
-const AV = ['🦊', '🐼', '🦁', '🐯', '🐸', '🐵', '🐙', '🦉', '🐺', '🐻', '🐰', '🐲', '🦄', '🐧', '🐨', '🐷'];
-const avOf = p => p.bot && !(p.av >= 0) ? '🤖' : AV[p.av] || '🙂';
+// Karakter çizimi: botlar robot, eski sürümden kalan sayılar rastgele bir insan karakter olur
+const avOf = (p, fig, i = 0) => Array.isArray(p.av) ? avatarSVG(p.av, fig) : p.bot ? robotSVG(i, fig) : avatarSVG(randomAvatar(p.av | 0), fig);
 
 let token = ls('okey_token');
 if (!token) { token = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now(); ls('okey_token', token); }
 let myName = ls('okey_name') || '';
-let myAv = +(ls('okey_av') ?? Math.floor(Math.random() * 16)) % 16;
+let myAv = null;
+try { myAv = cleanAvatar(JSON.parse(ls('okey_av2'))); } catch { }
+if (!myAv) myAv = randomAvatar();
+const saveAv = () => ls('okey_av2', JSON.stringify(myAv));
 let lastHb = 0, turnKey = '', turnSince = 0, lastAway = 0, reclaimAt = 0;
 let code = (new URLSearchParams(location.search).get('oda') || '').toUpperCase();
 let V = null, sel = new Set(), staged = [], rack = [], rackKey = '';
@@ -170,14 +175,24 @@ function tileHTML(id, cls = '') {
 const backHTML = (txt = '') => `<div class="tile back"><b>${txt}</b></div>`;
 
 function render() {
-  const app = $('#app');
+  const app = $('#app'), keep = $('.sheet')?.scrollTop || 0;
   if (!V) app.innerHTML = lobbyHTML();
   else if (V.phase === 'lobby') app.innerHTML = roomHTML();
   else app.innerHTML = gameHTML();
   app.insertAdjacentHTML('beforeend', modalHTML());
+  const sh = $('.sheet'); if (sh && keep) sh.scrollTop = keep;
 }
 
-const avPicker = () => `<div class="avpick">${AV.map((a, i) => `<button class="${i === myAv ? 'on' : ''}" data-act="pickAv" data-i="${i}">${a}</button>`).join('')}</div>`;
+const sameAv = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const avPicker = () => `<div class="mychar"><div class="av big">${avatarSVG(myAv)}</div>
+    <div class="col"><button class="btn" data-act="editAv">Karakteri düzenle</button><button class="btn ghost" data-act="avRand">🎲 Rastgele</button></div></div>
+  ${FRIENDS.length ? `<label>Hazır karakterler</label><div class="friends">${FRIENDS.map((f, i) =>
+    `<button class="${sameAv(f.av, myAv) ? 'on' : ''}" data-act="friend" data-i="${i}"><i class="av sm">${avatarSVG(f.av)}</i>${esc(f.name)}</button>`).join('')}</div>` : ''}`;
+const avEditor = () => `<h2>Karakterin</h2><div class="mychar"><div class="av big">${avatarSVG(myAv)}</div>
+    <div class="col"><button class="btn" data-act="avRand">🎲 Rastgele</button></div></div>
+  <div class="aved">${FIELDS.map((f, i) => `<div class="avrow"><label>${f.k}</label>${f.colors
+    ? `<div class="sw">${f.colors.map((c, v) => `<button class="${myAv[i] === v ? 'on' : ''}" style="background:${c}" data-act="avSet" data-f="${i}" data-v="${v}" aria-label="${f.k} ${v + 1}"></button>`).join('')}</div>`
+    : `<div class="step"><button class="btn" data-act="avStep" data-f="${i}" data-d="-1">‹</button><span>${f.names[myAv[i]]}</span><button class="btn" data-act="avStep" data-f="${i}" data-d="1">›</button></div>`}</div>`).join('')}</div>`;
 
 function lobbyHTML() {
   return `<div class="lobby"><div class="card">
@@ -195,7 +210,7 @@ function lobbyHTML() {
 function roomHTML() {
   const seats = [0, 1, 2, 3].map(i => {
     const p = V.players[i];
-    return p ? `<li><span><i class="av sm">${avOf(p)}</i> ${esc(p.name)}${p.host ? ' <em>oda sahibi</em>' : ''}${i === V.me ? ' <em>sen</em>' : ''}</span>
+    return p ? `<li><span><i class="av sm">${avOf(p, false, i)}</i> ${esc(p.name)}${p.host ? ' <em>oda sahibi</em>' : ''}${i === V.me ? ' <em>sen</em>' : ''}</span>
       ${V.host && !p.host ? `<button class="x" data-act="kick" data-seat="${i}">Çıkar</button>` : ''}</li>` : `<li class="empty">Boş koltuk</li>`;
   }).join('');
   return `<div class="lobby"><div class="card">
@@ -228,10 +243,12 @@ function gameHTML() {
   for (const k in pos) {
     const i = +k, p = V.players[i];
     seats += `<div class="seat s-${pos[i]}${playing && H.turn === i ? ' turn' : ''}">
-      <div class="av">${avOf(p)}${p.bot && p.av >= 0 ? '<em>🤖</em>' : ''}</div>
-      <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span></div>
-      ${backHTML(p.n).replace('tile back', 'tile back s')}
-      ${V.host && !p.bot && playing ? `<button class="x" data-act="makeBot" data-seat="${i}" title="Yerine bot oynasın">🤖</button>` : ''}
+      <div class="fig">${avOf(p, true, i)}</div>
+      <div class="plate">${p.bot && Array.isArray(p.av) ? '<em title="Yerine bot oynuyor">🤖</em>' : ''}
+        <div class="who"><b>${esc(p.name)}</b><span>${p.score} puan</span><span class="tag ${p.opened ? 'on' : ''}">${tag(p)}</span></div>
+        ${backHTML(p.n).replace('tile back', 'tile back s')}
+        ${V.host && !p.bot && playing ? `<button class="x" data-act="makeBot" data-seat="${i}" title="Yerine bot oynasın">🤖</button>` : ''}
+      </div>
     </div>`;
     zones += zone(i, pos[i]);
   }
@@ -283,8 +300,8 @@ function gameHTML() {
     <div class="top"><button class="btn ghost" data-act="menu">☰</button>
       <div class="info">Oda <b>${V.code}</b> · El ${V.handNo}/${V.opts.hands}${V.opts.katlamali ? ' · Katlamalı' : ''}</div>
       <button class="btn ghost" data-act="scores">Puanlar</button></div>
-    <div class="scene"><div class="table melds n${N}">
-      ${seats}${zones}${corners}
+    <div class="scene n${N}">${seats}<div class="table melds n${N}">
+      ${zones}${corners}
       <div class="center">
         <div class="spot${myTurn && !H.drawn ? ' glow' : ''}" data-act="draw"><label>Orta (${H.pile})</label>${H.pile ? backHTML('') : '<div class="tile ghost"></div>'}</div>
         <div class="spot"><label>Gösterge</label>${tileHTML(H.ind)}</div>
@@ -295,7 +312,7 @@ function gameHTML() {
     </div></div>
     <div class="status">${status}</div>
     ${stg}
-    <div class="mebar"><div class="me${myTurn ? ' turn' : ''}"><i class="av sm">${avOf(P)}</i><b>${esc(P.name)}</b><span>${P.score} puan</span><span class="tag ${P.opened ? 'on' : ''}">${tag(P, true)}</span></div>${counter}</div>
+    <div class="mebar"><div class="me${myTurn ? ' turn' : ''}"><i class="av sm">${avOf(P, false, me)}</i><b>${esc(P.name)}</b><span>${P.score} puan</span><span class="tag ${P.opened ? 'on' : ''}">${tag(P, true)}</span></div>${counter}</div>
     <div class="bar">${bar}</div>
     <div class="rack">${slots}</div>
   </div>`;
@@ -310,6 +327,7 @@ function modalHTML() {
   if (!modal) return '';
   let body = '';
   if (modal === 'rules') body = RULES;
+  else if (modal === 'avatar') body = avEditor();
   else if (modal === 'menu') body = `<h2>Menü</h2><div class="col">
       <button class="btn" data-act="copy">Oda linkini kopyala</button><button class="btn" data-act="rules">Kurallar</button>
       <button class="btn red" data-act="leave">Odadan çık</button></div>`;
@@ -351,7 +369,14 @@ const link = () => `${location.origin}${location.pathname}?oda=${V.code}`;
 const readName = () => { const el = $('#name'); if (el) { myName = el.value.trim(); ls('okey_name', myName); } return myName; };
 const A = {
   async create() { if (!readName()) return toast('Önce adını yaz.'); code = ''; await act('create', { name: myName, av: myAv }); },
-  pickAv(el) { myAv = +el.dataset.i; ls('okey_av', myAv); if (V) act('avatar', { av: myAv }); else { readName(); render(); } },
+  editAv() { readName(); modal = 'avatar'; render(); },
+  avSet(el) { myAv[+el.dataset.f] = +el.dataset.v; saveAv(); render(); },
+  avStep(el) { const f = +el.dataset.f, n = FIELDS[f].names.length; myAv[f] = (myAv[f] + +el.dataset.d + n) % n; saveAv(); render(); },
+  avRand() { readName(); myAv = randomAvatar(); saveAv(); if (V && modal !== 'avatar') act('avatar', { av: myAv }); else render(); },
+  friend(el) {
+    const f = FRIENDS[+el.dataset.i]; myAv = [...f.av]; saveAv();
+    if (V) act('avatar', { av: myAv }); else { myName = f.name; ls('okey_name', myName); render(); }
+  },
   async join() {
     const c = code || ($('#code')?.value || '').trim().toUpperCase();
     if (!readName()) return toast('Önce adını yaz.');
@@ -366,7 +391,8 @@ const A = {
   makeBot: el => confirmDo(`${V.players[+el.dataset.seat].name} yerine bot oynasın mı?`, () => act('makeBot', { seat: +el.dataset.seat })),
   back: () => act('join', {}),
   rules() { modal = 'rules'; render(); }, menu() { modal = 'menu'; render(); }, scores() { modal = 'scores'; render(); },
-  close() { modal = null; render(); }, closeBg(el, e) { if (e.target === el) { modal = null; render(); } },
+  close() { const m = modal; modal = null; if (m === 'avatar' && V) act('avatar', { av: myAv }); else render(); },
+  closeBg(el, e) { if (e.target === el) A.close(); },
   leave() { raw({ action: 'leave' }); V = null; code = ''; joined = false; modal = null; history.replaceState(null, '', location.pathname); render(); },
   draw() { if (myTurn() && !V.hand.drawn) toast('Taşı almak için ıstakana sürükle.'); },
   side() { if (myTurn() && V.hand.canSide) toast('Taşı almak için ıstakana sürükle.'); },

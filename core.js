@@ -2,7 +2,8 @@
 import { tile, okeyOf, eff, tileValue, analyze, isPair, addToMeld, isIslek, findPairs, solve } from './engine.js';
 
 const fail = m => { throw new Error(m); };
-const rnd = n => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; };
+// Sapmasız rastgele sayı: aralık dışında kalan değerler atılıp yeniden çekilir
+const rnd = n => { const a = new Uint32Array(1), lim = 2 ** 32 - (2 ** 32 % n); do crypto.getRandomValues(a); while (a[0] >= lim); return a[0] % n; };
 const LETTERS = 'ABCDEFGHJKLMNPRSTUVYZ';
 export const newCode = () => Array.from({ length: 4 }, () => LETTERS[rnd(LETTERS.length)]).join('');
 const AWAY_MS = 60000;
@@ -15,7 +16,8 @@ export function newRoom(code, token, name) {
     handNo: 0, starter: 0, hand: null, log: [], result: null, mid: 1,
   };
 }
-const cleanAv = (a, d) => Number.isInteger(a) && a >= 0 && a < 16 ? a : d;
+const cleanAv = (a, d) => Array.isArray(a) && a.length <= 16 && a.every(x => Number.isInteger(x) && x >= 0 && x < 64) ? a.slice()
+  : Number.isInteger(a) && a >= 0 && a < 16 ? a : d;
 const cleanName = n => (String(n || '').trim().slice(0, 16)) || 'Oyuncu';
 const say = (S, t) => { S.log.push(t); if (S.log.length > 40) S.log.shift(); };
 
@@ -184,7 +186,10 @@ function botTurn(S) {
   if (!H.drawn) doDraw(S, s, 'pile');
   const hand = () => H.hands[s];
   const tryDo = f => { try { f(); return true; } catch { return false; } };
-  if (!H.opened[s]) {
+  // Botlar açabilecekleri eli hemen fark etmez: ilk turlarda düşük, sonra artan bir ihtimalle açarlar
+  const bt = H.bt || (H.bt = {}); bt[s] = (bt[s] || 0) + 1;
+  if (!H.opened[s] && rnd(100) >= Math.min(15 * bt[s], 75)) { /* bu tur açmayı denemez */ }
+  else if (!H.opened[s]) {
     const b = solve(hand(), ok, true, 40000);
     if (b.score >= need(H, S.opts, 'seri')) {
       if (b.groups.flat().length === hand().length) b.groups.sort((x, y) => x.length - y.length).shift();

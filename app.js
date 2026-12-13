@@ -1,7 +1,8 @@
 import { tile, eff, analyze, isPair, solve, findPairs, isIslek } from './engine.js';
-import { FIELDS, PAL, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=6';
-import { FRIENDS } from './friends.js?v=6';
-import * as C3 from './char3d.js?v=6';
+import { FIELDS, PAL, avatarSVG, robotSVG, randomAvatar, cleanAvatar } from './avatar.js?v=7';
+import { FRIENDS } from './friends.js?v=7';
+import * as C3 from './char3d.js?v=7';
+import * as SFX from './sound.js?v=7';
 
 const C = window.OKEY || { api: '/api' };
 const $ = s => document.querySelector(s);
@@ -60,10 +61,30 @@ const raw = body => fetch(C.api, {
 const act = async (action, extra) => { if (busy) return null; busy = true; const r = await api(action, extra); busy = false; return r; };
 const refresh = () => code && joined && api('state', {}, true);
 
+// Durum değişikliklerinden ses çıkarır: kendi hamlelerim tam, diğerlerininki daha kısık
+function sounds(o, v) {
+  if (!o || !v.hand) return;
+  if (v.phase === 'playing' && (!o.hand || o.handNo !== v.handNo)) return SFX.shuffle();
+  if (!o.hand || o.handNo !== v.handNo) return;
+  const A0 = o.hand, B = v.hand, mine = A0.turn === v.me, vol = mine ? 1 : .55;
+  const cnt = h => h.discards.reduce((n, d) => n + d.length, 0), tiles = h => h.melds.reduce((n, m) => n + m.ids.length, 0);
+  const pen = x => x.players.reduce((n, p) => n + p.pen, 0);
+  if (v.result && !o.result) { v.result.winner === v.me && v.me >= 0 ? SFX.win() : SFX.end(); return; }
+  // Aynı güncellemede birden çok hamle varsa (bot turu) sesleri sırayla çal
+  let d = 0; const at = f => { setTimeout(f, d); d += 170; };
+  if (!mine && (B.pile < A0.pile || cnt(B) < cnt(A0))) at(() => SFX.draw(vol));
+  if (v.players.some((p, i) => p.opened && !o.players[i].opened)) { at(() => SFX.open(vol)); d += 350; }
+  else if (tiles(B) > tiles(A0)) at(() => SFX.meld(vol));
+  if (pen(v) > pen(o)) at(SFX.penalty);
+  else if (cnt(B) > cnt(A0) && !mine) at(() => SFX.discard(vol));
+  if (v.phase === 'playing' && B.turn === v.me && A0.turn !== v.me) { d += 120; at(SFX.turn); }
+}
+
 function setView(v) {
   if (V && v.code === V.code && v.v < V.v) return;
   const wasTurn = V && V.hand && V.phase === 'playing' && V.hand.turn === V.me;
   const old = V && V.hand && V.code === v.code && V.handNo === v.handNo && v.hand ? new Set(V.hand.mine) : null;
+  sounds(V && V.code === v.code ? V : null, v);
   V = v; code = v.code; joined = true;
   if (new URLSearchParams(location.search).get('oda') !== code) history.replaceState(null, '', '?oda=' + code);
   if (v.hand) {
@@ -317,7 +338,7 @@ function gameHTML() {
   return `<div class="game">
     <div class="top"><button class="btn ghost" data-act="menu">☰</button>
       <div class="info">Oda <b>${V.code}</b> · El ${V.handNo}/${V.opts.hands}${V.opts.katlamali ? ' · Katlamalı' : ''}</div>
-      <button class="btn ghost" data-act="scores">Puanlar</button></div>
+      <div class="row"><button class="btn ghost" data-act="mute" title="Ses">${SFX.isMuted() ? '🔇' : '🔊'}</button><button class="btn ghost" data-act="scores">Puanlar</button></div></div>
     <div class="scene n${N}">${seats}<div class="table melds n${N}">
       ${zones}${corners}
       <div class="center">
@@ -417,8 +438,9 @@ const A = {
   side() { if (myTurn() && V.hand.canSide) toast('Taşı almak için ıstakana sürükle.'); },
   return: () => act('return'),
   discard() { if (sel.size === 1) discard([...sel][0]); else if (myTurn() && V.hand.drawn) toast('Atmak için tek bir taş seç ya da taşı buraya sürükle.'); },
-  sortSeri() { layout(arrangedSeri(handIds())); render(); },
-  sortCift() { layout(arrangedCift(handIds())); render(); },
+  sortSeri() { SFX.sort(); layout(arrangedSeri(handIds())); render(); },
+  sortCift() { SFX.sort(); layout(arrangedCift(handIds())); render(); },
+  mute() { SFX.setMuted(!SFX.isMuted()); render(); },
   stage() {
     const g = [...sel], ok = V.hand.okey;
     if (!analyze(g, ok) && !isPair(g, ok)) return toast('Seçtiğin taşlar geçerli bir per ya da çift değil.');
@@ -446,11 +468,13 @@ async function discard(id) {
     if (eff(id, H.okey).w && !window.confirm('Bu taş okey. Atarsan 101 ceza yazılır. Yine de atılsın mı?')) return;
     if (isIslek(id, H.melds, H.okey) && !window.confirm('Bu taş masadaki bir pere işliyor. Atarsan 101 ceza yazılır. Yine de atılsın mı?')) return;
   }
+  SFX.discard();
   if (await act('discard', { id })) { sel.clear(); render(); }
 }
 async function drawTo(from, slot) {
   if (!myTurn() || V.hand.drawn) return;
   const before = new Set(V.hand.mine);
+  SFX.draw();
   const r = await act('draw', { from });
   if (!r) return;
   const id = r.hand.mine.find(x => !before.has(x));
@@ -467,7 +491,7 @@ document.addEventListener('click', e => {
   const m = e.target.closest('.melds [data-meld]');
   if (m && sel.size) return layoff(+m.dataset.meld, [...sel]);
   const slot = e.target.closest('.rack .slot');
-  if (slot && !e.target.closest('.tile') && sel.size === 1) { moveTo([...sel][0], +slot.dataset.slot); sel.clear(); return render(); }
+  if (slot && !e.target.closest('.tile') && sel.size === 1) { moveTo([...sel][0], +slot.dataset.slot); sel.clear(); SFX.place(); return render(); }
   const el = e.target.closest('[data-act]');
   if (el && !el.disabled && A[el.dataset.act]) A[el.dataset.act](el, e);
 });
@@ -494,6 +518,7 @@ function moveTo(id, i) {
 
 // Sürükle-bırak (fare ve dokunmatik)
 document.addEventListener('pointerdown', e => {
+  SFX.unlock();
   if (e.button > 0) return;
   const t = e.target.closest('.rack .tile');
   if (t) { drag = { id: +t.dataset.id, x: e.clientX, y: e.clientY, el: t, ghost: null }; return; }
@@ -523,6 +548,7 @@ const endDrag = e => {
       const now = Date.now(), dbl = lastTap.id === d.id && now - lastTap.t < 400;
       lastTap = dbl ? { id: null, t: 0 } : { id: d.id, t: now };
       sel.has(d.id) ? sel.delete(d.id) : sel.add(d.id);
+      SFX.tick();
       // Okeye çift tıklama: taşı ıstakada ters çevirir (ikinci tık seçimi de geri alır)
       if (dbl && V?.hand && eff(d.id, V.hand.okey).w) {
         flip.has(d.id) ? flip.delete(d.id) : flip.add(d.id);
@@ -541,7 +567,7 @@ const endDrag = e => {
     if (at?.closest('.rack')) drawTo(d.from, slot ? +slot.dataset.slot : null);
     return;
   }
-  if (slot) moveTo(d.id, +slot.dataset.slot);
+  if (slot) { moveTo(d.id, +slot.dataset.slot); SFX.place(); }
   render();
   if (drop) discard(d.id); else if (meld) layoff(+meld.dataset.meld, [d.id]);
 };
